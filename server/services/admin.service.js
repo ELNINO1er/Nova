@@ -531,3 +531,39 @@ export async function deleteDoctorPermanently(doctorId, { force = false } = {}) 
     conn.release();
   }
 }
+
+
+/**
+ * Crée une pharmacie, et optionnellement son premier compte pharmacien dans la même opération.
+ * Si le compte pharmacien ne peut pas être créé (ex. numéro déjà pris), la pharmacie n'est pas conservée.
+ */
+export async function createPharmacyByAdmin(payload) {
+  const pharmacist = payload.pharmacist || null;
+  if (pharmacist) {
+    const [[taken]] = await pool.execute('SELECT id FROM nova_users WHERE phone = ?', [pharmacist.phone]);
+    if (taken) throw Object.assign(new Error('Ce numéro est déjà utilisé par un autre compte.'), { status: 409 });
+  }
+
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  await pool.execute(
+    `INSERT INTO nova_pharmacies (id, name, address, city, phone, is_open, opens_at, closes_at, is_duty, distance_km, created_at)
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?)`,
+    [id, payload.name, payload.address || null, payload.city, payload.phone || null,
+     payload.opensAt || '08:00', payload.closesAt || '20:00', payload.isDuty ? 1 : 0, now]
+  );
+
+  let account = null;
+  if (pharmacist) {
+    try {
+      account = await createStaffAccount({ role: 'pharmacist', name: pharmacist.name, phone: pharmacist.phone, pharmacyId: id });
+    } catch (error) {
+      await pool.execute('DELETE FROM nova_pharmacies WHERE id = ?', [id]);
+      throw error;
+    }
+  }
+  return {
+    pharmacy: { id, name: payload.name, city: payload.city },
+    ...(account ? { pharmacist: account.user, provisionalPassword: account.provisionalPassword } : {}),
+  };
+}

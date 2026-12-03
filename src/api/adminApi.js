@@ -16,6 +16,7 @@ export const adminApi = {
       body: JSON.stringify({ isAvailable }),
     }),
   deleteDoctor: (id, force = false) => request(`/admin/me/doctors/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' }),
+  createPharmacy: (payload) => request('/admin/me/pharmacies', { method: 'POST', body: JSON.stringify(payload) }),
   createDoctor: (payload) => request('/admin/me/doctors', {
     method: 'POST',
     body: JSON.stringify(payload),

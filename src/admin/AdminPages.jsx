@@ -449,6 +449,7 @@ function AUsers({ card, sub, darkMode }) {
   const [showCreate, setShowCreate] = useState(false);
   const [creating, setCreating] = useState(false);
   const [credentials, setCredentials] = useState(null);
+  const [showPharmacy, setShowPharmacy] = useState(false);
   const [doctorForm, setDoctorForm] = useState({ firstName: '', lastName: '', email: '', phone: '', licenseNumber: '', specialty: '', city: 'Abidjan', address: '' });
 
   const loadCounts = () => Promise.all(['doctors', 'patients', 'pharmacies'].map((type) =>
@@ -566,6 +567,11 @@ function AUsers({ card, sub, darkMode }) {
             </button>
           ))}
         </div>
+        {tab === 'pharmacies' && (
+          <button type="button" onClick={() => setShowPharmacy(true)} className="min-h-11 px-4 rounded-xl bg-red-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-red-700">
+            <Building2 className="w-4 h-4" /> Ajouter une pharmacie
+          </button>
+        )}
         {tab === 'doctors' && (
           <button type="button" onClick={() => { setCredentials(null); setShowCreate(true); }} className="min-h-11 px-4 rounded-xl bg-red-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-red-700">
             <UserPlus className="w-4 h-4" /> Ajouter un médecin
@@ -675,6 +681,19 @@ function AUsers({ card, sub, darkMode }) {
         </div>
       </>}
 
+      {showPharmacy && (
+        <CreatePharmacyModal
+          card={card} sub={sub} darkMode={darkMode} input={input}
+          onClose={() => setShowPharmacy(false)}
+          onCreated={async (res) => {
+            setShowPharmacy(false);
+            if (res.provisionalPassword) setIssued({ title: 'Compte pharmacien créé', name: res.pharmacist.name, phone: res.pharmacist.phone, password: res.provisionalPassword });
+            flash('Pharmacie créée.');
+            await Promise.all([load(), loadCounts()]);
+          }}
+        />
+      )}
+
       {showCreate && (
         <div className="fixed inset-0 z-[80] bg-slate-950/55 p-4 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="create-doctor-title">
           <div className={`${card} w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border shadow-2xl p-6`}>
@@ -718,6 +737,57 @@ function AUsers({ card, sub, darkMode }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function CreatePharmacyModal({ card, sub, input, onClose, onCreated }) {
+  const [form, setForm] = useState({ name: '', city: 'Abidjan', address: '', phone: '', opensAt: '08:00', closesAt: '20:00', isDuty: false, withPharmacist: true, pharmacistName: '', pharmacistPhone: '' });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
+  const pharmacistPhone = normalizeCiPhone(form.pharmacistPhone);
+  const invalid = form.name.trim().length < 2 || form.city.trim().length < 2
+    || (form.withPharmacist && (form.pharmacistName.trim().length < 2 || !pharmacistPhone));
+
+  const submit = async () => {
+    setSaving(true); setError('');
+    try {
+      const res = await adminApi.createPharmacy({
+        name: form.name.trim(), city: form.city.trim(),
+        address: form.address.trim() || undefined, phone: form.phone.trim() || undefined,
+        opensAt: form.opensAt, closesAt: form.closesAt, isDuty: form.isDuty,
+        ...(form.withPharmacist ? { pharmacist: { name: form.pharmacistName.trim(), phone: pharmacistPhone } } : {}),
+      });
+      onCreated(res);
+    } catch (err) { setError(err.message || 'Création impossible.'); }
+    finally { setSaving(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[80] bg-slate-950/55 p-4 flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="create-pharmacy-title">
+      <div className={`${card} w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border shadow-2xl p-6`}>
+        <div className="flex items-center justify-between mb-5">
+          <div><h3 id="create-pharmacy-title" className="text-xl font-bold">Nouvelle pharmacie</h3><p className={`text-xs ${sub}`}>Vous pouvez créer en même temps le compte du pharmacien responsable.</p></div>
+          <button type="button" aria-label="Fermer" onClick={onClose} className="w-11 h-11 rounded-xl flex items-center justify-center hover:bg-slate-100"><X className="w-5 h-5" /></button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label className="text-xs font-semibold sm:col-span-2">Nom de la pharmacie<input value={form.name} onChange={set('name')} className={`mt-1 ${input}`} /></label>
+          <label className="text-xs font-semibold">Ville<input value={form.city} onChange={set('city')} className={`mt-1 ${input}`} /></label>
+          <label className="text-xs font-semibold">Téléphone de la pharmacie<input type="tel" value={form.phone} onChange={set('phone')} className={`mt-1 ${input}`} /></label>
+          <label className="text-xs font-semibold sm:col-span-2">Adresse<input value={form.address} onChange={set('address')} className={`mt-1 ${input}`} /></label>
+          <label className="text-xs font-semibold">Ouverture<input type="time" value={form.opensAt} onChange={set('opensAt')} className={`mt-1 ${input}`} /></label>
+          <label className="text-xs font-semibold">Fermeture<input type="time" value={form.closesAt} onChange={set('closesAt')} className={`mt-1 ${input}`} /></label>
+          <label className="text-sm flex items-center gap-2 sm:col-span-2"><input type="checkbox" checked={form.isDuty} onChange={set('isDuty')} /> Pharmacie de garde</label>
+          <label className="text-sm flex items-center gap-2 sm:col-span-2 font-semibold"><input type="checkbox" checked={form.withPharmacist} onChange={set('withPharmacist')} /> Créer aussi le compte pharmacien</label>
+          {form.withPharmacist && (<>
+            <label className="text-xs font-semibold">Nom du pharmacien<input value={form.pharmacistName} onChange={set('pharmacistName')} className={`mt-1 ${input}`} /></label>
+            <label className="text-xs font-semibold">Téléphone de connexion (10 chiffres)<input type="tel" value={form.pharmacistPhone} onChange={set('pharmacistPhone')} placeholder="0700000000" className={`mt-1 ${input}`} /></label>
+          </>)}
+        </div>
+        {error && <p role="alert" className="mt-4 text-sm text-red-600">{error}</p>}
+        <button type="button" onClick={submit} disabled={saving || invalid} className="mt-6 w-full min-h-12 rounded-xl bg-red-600 text-white font-semibold disabled:opacity-50">{saving ? 'Création…' : 'Créer la pharmacie'}</button>
+      </div>
     </div>
   );
 }

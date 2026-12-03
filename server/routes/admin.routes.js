@@ -16,6 +16,7 @@ import {
   setDoctorAvailability,
   setPharmacyOpen,
   createDoctorAccount,
+  createPharmacyByAdmin,
   deleteDoctorPermanently,
   resetUserPassword,
   listResetRequests,
@@ -140,6 +141,29 @@ router.post(
   auditLog('admin.doctor.create', 'doctor'),
   async (req, res, next) => {
     try { res.status(201).json(await createDoctorAccount(req.body)); }
+    catch (err) { next(err); }
+  }
+);
+
+router.post(
+  '/pharmacies',
+  requirePermission('admin.pharmacies'),
+  validateBody(z.object({
+    name: z.string().trim().min(2).max(200),
+    city: z.string().trim().min(2).max(100),
+    address: z.string().trim().max(255).optional(),
+    phone: z.string().trim().min(8).max(30).optional(),
+    opensAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Heure d’ouverture invalide (HH:MM).').optional(),
+    closesAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Heure de fermeture invalide (HH:MM).').optional(),
+    isDuty: z.boolean().optional(),
+    pharmacist: z.object({
+      name: z.string().trim().min(2).max(120),
+      phone: phoneSchema,
+    }).optional(),
+  })),
+  auditLog('admin.pharmacy.create', 'pharmacy'),
+  async (req, res, next) => {
+    try { res.status(201).set('Cache-Control', 'no-store').json(await createPharmacyByAdmin(req.body)); }
     catch (err) { next(err); }
   }
 );
