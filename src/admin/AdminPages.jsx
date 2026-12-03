@@ -5,7 +5,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
   Activity, AlertCircle, ArrowUpRight, Building2, CalendarDays, CheckCircle2, Copy, Database, Download, KeyRound, Lock,
-  MoreVertical, RefreshCw, Search, ServerCog, ShieldCheck, Stethoscope, User, UserPlus, Users, X,
+  MoreVertical, RefreshCw, Search, ServerCog, ShieldCheck, Stethoscope, Trash2, User, UserPlus, Users, X,
 } from 'lucide-react';
 import { alertDialog, confirmDialog, promptDialog } from '../components/dialogs.jsx';
 import PasswordInput from '../components/PasswordInput.jsx';
@@ -27,6 +27,13 @@ const PAGE_TITLES = {
 const ROLE_NAMES = { patient: 'Patient', doctor: 'Médecin', pharmacist: 'Pharmacien', admin: 'Admin', governor: 'Gouverneur', system: 'Système' };
 
 // « 0710000001 » → « 07 10 00 00 01 » ; les autres formats sont affichés tels quels.
+// Même règle que le serveur : accepte « 07 00 00 00 00 », « +225 0700000000 », « 00225… ».
+const normalizeCiPhone = (value) => {
+  let digits = String(value ?? '').replace(/[\s.\-()]/g, '');
+  if (digits.startsWith('+225')) digits = digits.slice(4);
+  else if (digits.startsWith('00225')) digits = digits.slice(5);
+  return /^\d{10}$/.test(digits) ? digits : null;
+};
 const fmtPhone = (value) => (/^\d{10}$/.test(String(value || '')) ? String(value).replace(/(\d{2})(?=\d)/g, '$1 ') : (value || '—'));
 
 export default function AdminPages({ page, setPage, card, sub, border, darkMode }) {
@@ -502,6 +509,20 @@ function AUsers({ card, sub, darkMode }) {
     catch (err) { setError(err.message || 'Mise à jour impossible.'); }
   };
 
+  const deleteDoctor = async (d) => {
+    const name = `Dr ${d.firstName} ${d.lastName}`;
+    if (!(await confirmDialog({ title: `Supprimer ${name} définitivement ?`, message: 'Sa fiche, son compte de connexion, son agenda et ses modèles seront effacés. Ses rendez-vous à venir seront annulés. Cette action est irréversible. Pour un retrait temporaire, utilisez plutôt « Suspendre ».', confirmLabel: 'Supprimer définitivement', danger: true }))) return;
+    try {
+      try { await adminApi.deleteDoctor(d.id); }
+      catch (err) {
+        if (err.code !== 'has_records') throw err;
+        if (!(await confirmDialog({ title: 'Ce médecin a des dossiers cliniques', message: `${err.message} Les consultations et demandes d’analyses qu’il a rédigées seront effacées avec lui ; les ordonnances restent chez les patients. Confirmer la suppression définitive ?`, confirmLabel: 'Tout supprimer', danger: true }))) return;
+        await adminApi.deleteDoctor(d.id, true);
+      }
+      flash('Médecin supprimé définitivement.'); await Promise.all([load(), loadCounts()]);
+    } catch (err) { setError(err.message || 'Suppression impossible.'); }
+  };
+
   const togglePharmacy = async (ph) => {
     const next = !Number(ph.isOpen);
     try { await adminApi.setPharmacyStatus(ph.id, next); flash(next ? 'Pharmacie marquée ouverte.' : 'Pharmacie marquée fermée.'); await load(); }
@@ -511,7 +532,15 @@ function AUsers({ card, sub, darkMode }) {
   const createDoctor = async () => {
     setCreating(true); setError('');
     try {
-      setCredentials(await adminApi.createDoctor(doctorForm));
+      setCredentials(await adminApi.createDoctor({
+        ...doctorForm,
+        firstName: doctorForm.firstName.trim(),
+        lastName: doctorForm.lastName.trim(),
+        email: doctorForm.email.trim(),
+        licenseNumber: doctorForm.licenseNumber.trim(),
+        specialty: doctorForm.specialty.trim(),
+        phone: normalizeCiPhone(doctorForm.phone),
+      }));
       setDoctorForm({ firstName: '', lastName: '', email: '', phone: '', licenseNumber: '', specialty: '', city: 'Abidjan', address: '' });
       await Promise.all([load(), loadCounts()]);
     } catch (err) { setError(err.message || 'Création impossible.'); }
@@ -581,6 +610,7 @@ function AUsers({ card, sub, darkMode }) {
                       Number(d.isAvailable)
                         ? { label: 'Suspendre le médecin', Icon: X, danger: true, onClick: () => toggleDoctor(d) }
                         : { label: 'Réactiver le médecin', Icon: CheckCircle2, onClick: () => toggleDoctor(d) },
+                      { label: 'Supprimer définitivement', Icon: Trash2, danger: true, onClick: () => deleteDoctor(d) },
                     ]} /></td>
                   </tr>
                 ))}
@@ -669,9 +699,19 @@ function AUsers({ card, sub, darkMode }) {
                     </label>
                   ))}
                 </div>
+                {(() => {
+                  const missing = [];
+                  if (!doctorForm.firstName.trim()) missing.push('prénom');
+                  if (!doctorForm.lastName.trim()) missing.push('nom');
+                  if (!doctorForm.email.trim()) missing.push('email');
+                  if (!normalizeCiPhone(doctorForm.phone)) missing.push('téléphone à 10 chiffres');
+                  if (doctorForm.licenseNumber.trim().length < 4) missing.push('numéro d’ordre (4 caractères min.)');
+                  if (!doctorForm.specialty.trim()) missing.push('spécialité');
+                  return missing.length ? <p className={`mt-4 text-xs ${sub}`}>À compléter : {missing.join(', ')}.</p> : null;
+                })()}
                 {error && <p role="alert" className="mt-4 text-sm text-red-600">{error}</p>}
                 <button type="button" onClick={createDoctor}
-                  disabled={creating || !doctorForm.firstName || !doctorForm.lastName || !doctorForm.email || doctorForm.phone.replace(/\D/g, '').length !== 10 || !doctorForm.licenseNumber || !doctorForm.specialty}
+                  disabled={creating || !doctorForm.firstName || !doctorForm.lastName || !doctorForm.email || !normalizeCiPhone(doctorForm.phone) || doctorForm.licenseNumber.trim().length < 4 || !doctorForm.specialty.trim()}
                   className="mt-6 w-full min-h-12 rounded-xl bg-red-600 text-white font-semibold disabled:opacity-50">{creating ? 'Création…' : 'Créer le compte'}</button>
               </>
             )}

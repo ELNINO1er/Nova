@@ -16,6 +16,7 @@ import {
   setDoctorAvailability,
   setPharmacyOpen,
   createDoctorAccount,
+  deleteDoctorPermanently,
   resetUserPassword,
   listResetRequests,
   decideResetRequest,
@@ -107,6 +108,19 @@ router.patch(
     } catch (err) {
       next(err);
     }
+  }
+);
+
+router.delete(
+  '/doctors/:id',
+  requirePermission('admin.doctors.validate'),
+  auditLog('admin.doctor.delete', 'doctor'),
+  async (req, res, next) => {
+    try {
+      const result = await deleteDoctorPermanently(req.params.id, { force: req.query.force === 'true' });
+      if (!result) return res.status(404).json({ error: 'not_found', message: 'Médecin introuvable.' });
+      res.set('Cache-Control', 'no-store').json(result);
+    } catch (err) { next(err); }
   }
 );
 

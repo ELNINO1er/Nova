@@ -459,3 +459,75 @@ export async function createStaffAccount(payload) {
     message: 'Compte créé. Transmettez le mot de passe provisoire par un canal sécurisé.',
   };
 }
+
+
+/**
+ * Suppression DÉFINITIVE d'un médecin (fiche, compte de connexion, agenda, modèles, accès, messages).
+ * - Les rendez-vous à venir sont annulés ; l'historique des rendez-vous, ordonnances, résultats et paiements
+ *   des patients est conservé mais détaché du médecin.
+ * - Si le médecin a des consultations, ordonnances ou demandes d'analyses, la suppression exige `force`
+ *   (les consultations et demandes d'analyses rédigées par lui sont alors effacées).
+ */
+export async function deleteDoctorPermanently(doctorId, { force = false } = {}) {
+  const conn = await pool.getConnection();
+  // Nettoyage tolérant : une table ou colonne absente d'un ancien schéma n'empêche pas la suppression.
+  const quiet = async (sql, params) => {
+    try { await conn.execute(sql, params); }
+    catch (error) { if (!['ER_NO_SUCH_TABLE', 'ER_BAD_FIELD_ERROR'].includes(error.code)) throw error; }
+  };
+  try {
+    await conn.beginTransaction();
+    const [[doctor]] = await conn.execute('SELECT id FROM nova_doctors WHERE id = ? FOR UPDATE', [doctorId]);
+    if (!doctor) { await conn.rollback(); return null; }
+
+    const count = async (table) => {
+      const [[row]] = await conn.execute(`SELECT COUNT(*) AS total FROM ${table} WHERE doctor_id = ?`, [doctorId]);
+      return Number(row.total);
+    };
+    const records = {
+      consultations: await count('nova_consultations'),
+      prescriptions: await count('nova_prescriptions'),
+      labRequests: await count('nova_lab_requests'),
+    };
+    const recordTotal = records.consultations + records.prescriptions + records.labRequests;
+    if (recordTotal > 0 && !force) {
+      throw Object.assign(
+        new Error(`Ce médecin a ${records.consultations} consultation(s), ${records.prescriptions} ordonnance(s) et ${records.labRequests} demande(s) d’analyses.`),
+        { status: 409, code: 'has_records', details: records },
+      );
+    }
+
+    const [users] = await conn.execute('SELECT id FROM nova_users WHERE doctor_id = ?', [doctorId]);
+    const nowIso = new Date().toISOString();
+
+    await conn.execute("UPDATE nova_appointments SET status = 'cancelled', updated_at = ? WHERE doctor_id = ? AND status IN ('requested','confirmed') AND starts_at > ?", [nowIso, doctorId, nowIso]);
+    await conn.execute('UPDATE nova_appointments SET doctor_id = NULL WHERE doctor_id = ?', [doctorId]);
+    await conn.execute('UPDATE nova_prescriptions SET doctor_id = NULL WHERE doctor_id = ?', [doctorId]);
+    await quiet('UPDATE nova_lab_results SET doctor_id = NULL WHERE doctor_id = ?', [doctorId]);
+    await quiet('UPDATE nova_payments SET doctor_id = NULL WHERE doctor_id = ?', [doctorId]);
+
+    await quiet('DELETE FROM nova_messages WHERE conversation_id IN (SELECT id FROM nova_conversations WHERE doctor_id = ?)', [doctorId]);
+    for (const table of [
+      'nova_conversations', 'nova_doctor_documents', 'nova_doctor_slots', 'nova_doctor_reputation', 'nova_doctor_alerts',
+      'nova_consents', 'nova_consultation_templates', 'nova_prescription_templates', 'nova_consultations', 'nova_lab_requests',
+    ]) await quiet(`DELETE FROM ${table} WHERE doctor_id = ?`, [doctorId]);
+    await quiet('DELETE FROM nova_referrals WHERE from_doctor_id = ? OR to_doctor_id = ?', [doctorId, doctorId]);
+
+    for (const { id } of users) {
+      await quiet('DELETE FROM nova_doctor_settings WHERE user_id = ?', [id]);
+      await quiet('DELETE FROM nova_auth_challenges WHERE user_id = ?', [id]);
+      await quiet('DELETE FROM nova_reset_requests WHERE target_user_id = ?', [id]);
+      await quiet('DELETE FROM nova_notifications WHERE user_id = ?', [id]);
+    }
+    await conn.execute('DELETE FROM nova_users WHERE doctor_id = ?', [doctorId]);
+    await conn.execute('DELETE FROM nova_doctors WHERE id = ?', [doctorId]);
+
+    await conn.commit();
+    return { deleted: true, id: doctorId, removed: { accounts: users.length, ...records } };
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
